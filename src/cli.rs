@@ -4,7 +4,7 @@
 
 use crate::keystore::StoreFile;
 use crate::wallet::DidRequest::{self, Authenticate};
-use crate::wallet::{DIDOptions, DidResponse, Wallet, WalletError, WalletTrait};
+use crate::wallet::{DidResponse, Wallet, WalletError, WalletTrait};
 use bip39::{Language, Mnemonic, WordCount};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -38,8 +38,8 @@ pub struct Cli {
 impl Cli {
     pub async fn unlock(
         &mut self,
-        didopt: Option<DidMethodArg>,
-        did: Option<String>,
+        //didopt: Option<DidMethodArg>,
+        //did: Option<String>,
     ) -> Result<Wallet<StoreFile>, WalletError> {
         let path = self.store.as_ref().map(|p| p.to_str()).flatten();
         if self.password.is_none() {
@@ -48,12 +48,8 @@ impl Cli {
         let pass = self.password.as_deref().unwrap_or("");
         let mut wallet = Wallet::open(StoreFile::default(path), pass).unwrap();
 
-        let didopt = didopt.map(|m| m.to_wallet_options(did).unwrap());
-        if wallet
-            .unlock(pass, self.index.unwrap_or(0), didopt)
-            .await
-            .is_ok()
-        {
+        //let didopt = didopt.map(|m| m.to_wallet_options(did).unwrap());
+        if wallet.unlock(pass, self.index.unwrap_or(0)).await.is_ok() {
             println!("unlock succeeded");
             return Ok(wallet);
         } else {
@@ -264,7 +260,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             );
         }
         Commands::Export {} => {
-            let wallet = cli.unlock(None, None).await.unwrap();
+            let wallet = cli.unlock().await.unwrap();
             let mnemonic = wallet.mnemonic().unwrap();
             println!("{mnemonic}");
         }
@@ -289,13 +285,12 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 let mut typer = did_buf.as_deref().unwrap_or("did:key");
                 typer = &typer[..7];
                 let index = index.unwrap_or(0);
-                let mut wallet = cl.unlock(None, None).await.unwrap();
+                let mut wallet = cl.unlock().await.unwrap();
                 match typer {
                     "did:web" => {
                         //let opt = DIDOptions::Web(Some(did.to_string()));
-                        let opt = DIDOptions::Web(did_buf.clone());
                         wallet
-                            .unlock(&cli.password.unwrap().split_off(0), index, Some(opt))
+                            .unlock(&cli.password.unwrap().split_off(0), index)
                             .await
                             .unwrap();
                         let request = DidRequest::ResolveDid {
@@ -308,9 +303,8 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                         );
                     }
                     _ => {
-                        let opt = DIDOptions::Key {};
                         wallet
-                            .unlock(&cli.password.unwrap().split_off(0), index, Some(opt))
+                            .unlock(&cli.password.unwrap().split_off(0), index)
                             .await
                             .unwrap();
                         let request = DidRequest::ResolveDid { didbuff: None };
@@ -323,7 +317,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             }
             DidCmd::Authenticate { challenge, domain } => {
                 let request = Authenticate { challenge, domain };
-                let wallet = cl.clone().unlock(None, None).await.unwrap();
+                let wallet = cl.clone().unlock().await.unwrap();
                 let signed_claims = wallet.handle(request).await.unwrap();
                 println!("[stub] did authenticate signed={signed_claims:?}");
             }
@@ -334,7 +328,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     let request = DidRequest::SignClaims {
                         claims: serde_json::json!(json_str),
                     };
-                    let wallet = cl.clone().unlock(None, None).await.unwrap();
+                    let wallet = cl.clone().unlock().await.unwrap();
                     let signed_claims = wallet.handle(request).await.unwrap();
                     println!(
                         "[stub] sign claims json={json_str:?} file={file:?} signed={signed_claims:?}"
@@ -346,7 +340,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     let request = DidRequest::SignClaims {
                         claims: serde_json::json!(json_str),
                     };
-                    let wallet = cl.clone().unlock(None, None).await.unwrap();
+                    let wallet = cl.clone().unlock().await.unwrap();
                     let signed_claims = wallet.handle(request).await.unwrap();
                     println!(
                         "[stub] sign claims json={json_str:?} file={file_path:?} signed={signed_claims:?}"

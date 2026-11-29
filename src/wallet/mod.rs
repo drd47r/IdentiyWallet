@@ -38,7 +38,7 @@ struct Unlocked {
     #[allow(dead_code)]
     jwk: ssi::JWK,
     #[allow(dead_code)]
-    card: DidCard,
+    card: Option<DidCard>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -98,10 +98,11 @@ pub trait WalletTrait<S: Store>: Sized {
         &mut self,
         password: &str,
         index: u32,
-        opt: Option<DIDOptions>,
+        //opt: Option<DIDOptions>,
     ) -> Result<(), WalletError>;
     fn lock(&mut self);
-    fn card(&self) -> Result<&DidCard, WalletError>;
+    //fn card(&self) -> Result<&DidCard, WalletError>;
+    async fn card(&self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError>;
     fn mnemonic(&self) -> Result<Mnemonic, WalletError>;
     fn public_jwk(&self) -> Result<ssi::JWK, WalletError>;
     fn update_card(&mut self, patch: DidCardUpdate) -> Result<&DidCard, WalletError>;
@@ -153,7 +154,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         &mut self,
         password: &str,
         index: u32,
-        opt: Option<DIDOptions>,
+        //opt: Option<DIDOptions>,
     ) -> Result<(), WalletError> {
         let mnemonic = self
             .vault
@@ -165,15 +166,59 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
             .map_err(|_| WalletError::Ssi)?;
         let jwk = ssi::JWK::from(ssi::jwk::Params::EC(ssi::jwk::ECParams::from(&secret)));
 
-        let opt = opt.unwrap_or(DIDOptions::Key);
-        let public = jwk.to_public();
+        // let opt = opt.unwrap_or(DIDOptions::Key);
+        // let public = jwk.to_public();
+        // let (did, attach_jwk) = match opt {
+        //     DIDOptions::Key => {
+        //         let did = ssi::dids::DIDKey::generate(&public)
+        //             .map_err(|e| WalletError::Other(format!("did:key generate: {e}")))?;
+        //         (did, None)
+        //     }
+        //     DIDOptions::Jwk => (ssi::dids::DIDJWK::generate(&public), None),
+        //     DIDOptions::Web(did_string) => {
+        //         let did_string = did_string.ok_or_else(|| {
+        //             WalletError::Other(
+        //                 "did:web requires a DID string (e.g. did:web:example.com)".into(),
+        //             )
+        //         })?;
+        //         if !did_string.starts_with("did:web:") {
+        //             return Err(WalletError::Other(format!(
+        //                 "expected did:web:..., got {did_string}"
+        //             )));
+        //         }
+        //         let did = ssi_dids::DIDBuf::from_string(did_string)
+        //             .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
+        //         (did, Some(public))
+        //     }
+        //     DIDOptions::Eth(_) => {
+        //         return Err(WalletError::Other(
+        //             "did:ethr is not supported yet; use did:key or did:web".into(),
+        //         ));
+        //     }
+        // };
+        //let card = DidCard::new(did, attach_jwk).await;
+        self.unlocked = Some(Unlocked {
+            mnemonic,
+            jwk,
+            card: None,
+        });
+        Ok(())
+    }
+
+    fn lock(&mut self) {
+        self.unlocked = None;
+    }
+
+    async fn card(&self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError> {
+        let opt = did_opt.unwrap_or(DIDOptions::Key);
+        let public = self.unlocked.as_ref().unwrap().jwk.to_public();
         let (did, attach_jwk) = match opt {
             DIDOptions::Key => {
                 let did = ssi::dids::DIDKey::generate(&public)
                     .map_err(|e| WalletError::Other(format!("did:key generate: {e}")))?;
                 (did, None)
             }
-            DIDOptions::Jwk => (ssi::dids::DIDJWK::generate(&public), None),
+            DIDOptions::Jwk => (ssi::dids::DIDJWK::generate(&public), Some(public)),
             DIDOptions::Web(did_string) => {
                 let did_string = did_string.ok_or_else(|| {
                     WalletError::Other(
@@ -195,25 +240,18 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                 ));
             }
         };
-        let card = DidCard::new(did, attach_jwk).await;
-        self.unlocked = Some(Unlocked {
-            mnemonic,
-            jwk,
-            card,
-        });
-        Ok(())
+
+        let didcard = DidCard::new(did, attach_jwk).await;
+        //self.unlocked.as_ref().unwrap().card = Some(didcard.clone());
+        Ok(didcard)
     }
 
-    fn lock(&mut self) {
-        self.unlocked = None;
-    }
-
-    fn card(&self) -> Result<&DidCard, WalletError> {
-        self.unlocked
-            .as_ref()
-            .map(|u| &u.card)
-            .ok_or(WalletError::Locked)
-    }
+    // fn card(&self) -> Result<&DidCard, WalletError> {
+    //     self.unlocked
+    //         .as_ref()
+    //         .map(|u| &u.card)
+    //         .ok_or(WalletError::Locked)
+    // }
 
     fn mnemonic(&self) -> Result<Mnemonic, WalletError> {
         self.unlocked
@@ -231,13 +269,12 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
 
     fn update_card(&mut self, patch: DidCardUpdate) -> Result<&DidCard, WalletError> {
         let unlocked = self.unlocked.as_mut().ok_or(WalletError::Locked)?;
-
-        // Local overlay only: never touch unlocked.card.did / document.id.
+        let card_o = unlocked.card.as_mut().ok_or(WalletError::Locked)?;
         if let Some(label) = patch.label {
-            unlocked.card.label = Some(label);
+            card_o.label = Some(label);
         }
         if let Some(also_known_as) = patch.also_known_as {
-            unlocked.card.document.also_known_as = also_known_as
+            card_o.document.also_known_as = also_known_as
                 .into_iter()
                 .map(|s| {
                     iref::IriBuf::new(s)
@@ -246,10 +283,10 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                 .collect::<Result<Vec<_>, _>>()?;
         }
         if let Some(services) = patch.services {
-            unlocked.card.document.service = services;
+            card_o.document.service = services;
         }
 
-        Ok(&unlocked.card)
+        Ok(unlocked.card.as_ref().unwrap())
     }
 
     async fn handle(&self, _request: DidRequest) -> Result<DidResponse, WalletError> {
@@ -262,7 +299,13 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                 let mut typer = didbuff.as_deref().unwrap_or("did:key");
                 typer = &typer[..7];
                 match typer {
-                    "did:key" => Ok(DidResponse::Document(unlocked.card.document.clone())),
+                    // "did:key" => Ok(DidResponse::Document(
+                    //     unlocked.card.as_ref().unwrap().document.clone(),
+                    // )),
+                    "did:key" => {
+                        let card = self.card(Some(DIDOptions::Key)).await.unwrap();
+                        Ok(DidResponse::Document(card.document))
+                    }
                     "did:web" => {
                         let did = ssi_dids::DIDBuf::from_string(didbuff.unwrap())
                             .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
@@ -274,8 +317,9 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                 }
             }
             DidRequest::Authenticate { challenge, domain } => {
+                let card = self.card(Some(DIDOptions::Key)).await.unwrap();
                 let payload = json!({
-                    "did": unlocked.card.did.as_str(),
+                    "did": card.did,
                     "challenge": challenge,
                     "domain": domain
                 });
@@ -324,11 +368,9 @@ mod tests {
         wallet
             .init(&mnemonic.to_string(), Some("password"))
             .unwrap();
-        wallet
-            .unlock("password", 0, Some(DIDOptions::Key))
-            .await
-            .unwrap();
-        let did = wallet.card().unwrap().did.as_str();
+        wallet.unlock("password", 0).await.unwrap();
+        let did_card = wallet.card(Some(DIDOptions::Key)).await.unwrap();
+        let did = did_card.did;
         assert!(did.starts_with("did:key:"), "expected did:key, got {did}");
     }
 
@@ -340,14 +382,17 @@ mod tests {
             .init(&mnemonic.to_string(), Some("password"))
             .unwrap();
         let web = "did:web:example.com:user:alice".to_owned();
-        wallet
-            .unlock("password", 0, Some(DIDOptions::Web(Some(web.clone()))))
+        wallet.unlock("password", 0).await.unwrap();
+        let ww = wallet
+            .card(Some(DIDOptions::Web(Some(web.clone()))))
             .await
-            .unwrap();
-        assert_eq!(wallet.card().unwrap().did.as_str(), web);
+            .unwrap()
+            .did;
+        assert_eq!(ww.to_string(), web);
         assert!(
             !wallet
-                .card()
+                .card(Some(DIDOptions::Web(Some(web.clone()))))
+                .await
                 .unwrap()
                 .document
                 .verification_method
@@ -362,7 +407,7 @@ mod tests {
         let mnemonic = Mnemonic::generate_in(Language::English, WordCount::Words12).unwrap();
         let result = wallet.init(&mnemonic.to_string(), Some("password"));
         assert!(result.is_ok());
-        assert!(wallet.unlock("password", 0, None).await.is_ok());
+        assert!(wallet.unlock("password", 0).await.is_ok());
 
         // test resolve did request
         let request = DidRequest::ResolveDid { didbuff: None };
@@ -399,7 +444,7 @@ mod tests {
         let mnemonic = Mnemonic::generate_in(Language::English, WordCount::Words12).unwrap();
         let result = wallet.init(&mnemonic.to_string(), Some("password"));
         assert!(result.is_ok());
-        assert!(wallet.unlock("password", 0, None).await.is_ok());
+        assert!(wallet.unlock("password", 0).await.is_ok());
         // test sign claims request
         let request = DidRequest::SignClaims {
             claims: serde_json::json!({}),
@@ -415,9 +460,14 @@ mod tests {
         wallet
             .init(&mnemonic.to_string(), Some("password"))
             .unwrap();
-        wallet.unlock("password", 0, None).await.unwrap();
+        wallet.unlock("password", 0).await.unwrap();
 
-        let did_before = wallet.card().unwrap().did.clone();
+        let did_before = wallet
+            .card(Some(DIDOptions::Key))
+            .await
+            .unwrap()
+            .did
+            .clone();
         let card = wallet
             .update_card(DidCardUpdate {
                 label: Some("alice".into()),
@@ -442,8 +492,8 @@ mod tests {
         let result = wallet.init(&mnemonic.to_string(), Some("password"));
         assert!(result.is_ok());
         let opt = DIDOptions::Web(Some("did:web:w3c-ccg.github.io:user:alice".to_owned()));
-        assert!(wallet.unlock("password", 0, Some(opt)).await.is_ok());
-        let card = wallet.card().unwrap();
+        assert!(wallet.unlock("password", 0).await.is_ok());
+        let card = wallet.card(Some(opt)).await.unwrap();
         println!("Did Card document \n{:#?}", &card.document);
         // test sign claims request
         let request = DidRequest::ResolveDid { didbuff: None };
