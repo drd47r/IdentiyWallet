@@ -63,7 +63,9 @@ pub struct DidCardUpdate {
 /// Requests a system / agent can send the wallet.
 #[derive(Debug, Clone)]
 pub enum DidRequest {
-    ResolveDid,
+    ResolveDid {
+        didbuff: Option<String>,
+    },
     Authenticate {
         challenge: String,
         domain: Option<String>,

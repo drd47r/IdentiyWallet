@@ -3,6 +3,7 @@ use bip32::{DerivationPath, XPrv};
 use bip39::{Language, Mnemonic, WordCount};
 use rand::RngExt;
 use serde_json::json;
+use ssi_dids::{AnyDidMethod, DIDResolver};
 use ssi_jws::JwsPayload;
 use std::str::FromStr;
 
@@ -154,18 +155,12 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         index: u32,
         opt: Option<DIDOptions>,
     ) -> Result<(), WalletError> {
-        // load mnemonic from vault, then:
-        // mnemonic.to_seed("") -> BIP32 account at m/44'/60'/0'/0/{index}
-        // -> ssi::JWK -> DIDJWK::generate(&jwk)
         let mnemonic = self
             .vault
             .load(password)
             .map_err(|_| WalletError::Decrypt)?;
         let seed = mnemonic.to_seed("");
         let private_key = metamask_account(&seed, index)?;
-        // XPrv::to_bytes() is a raw 32-byte scalar. ssi's k256 (0.13) is a
-        // different crate from bip32's k256 (0.14), so parse the bytes with
-        // ssi's type. secp256k1_parse_private expects SEC1 DER, not raw bytes.
         let secret = ssi::crypto::k256::SecretKey::from_slice(&private_key.to_bytes())
             .map_err(|_| WalletError::Ssi)?;
         let jwk = ssi::JWK::from(ssi::jwk::Params::EC(ssi::jwk::ECParams::from(&secret)));
@@ -262,7 +257,22 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         //todo!("ResolveDid / Authenticate / SignClaims")
         let unlocked = self.unlocked.as_ref().unwrap();
         match _request {
-            DidRequest::ResolveDid => Ok(DidResponse::Document(unlocked.card.document.clone())),
+            //DidRequest::ResolveDid => Ok(DidResponse::Document(unlocked.card.document.clone())),
+            DidRequest::ResolveDid { didbuff } => {
+                let mut typer = didbuff.as_deref().unwrap_or("did:key");
+                typer = &typer[..7];
+                match typer {
+                    "did:key" => Ok(DidResponse::Document(unlocked.card.document.clone())),
+                    "did:web" => {
+                        let did = ssi_dids::DIDBuf::from_string(didbuff.unwrap())
+                            .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
+                        let resolver = AnyDidMethod::default();
+                        let doc = resolver.resolve(&did).await.unwrap().document;
+                        Ok(DidResponse::Document(doc.into_document()))
+                    }
+                    _ => Err(WalletError::Decrypt),
+                }
+            }
             DidRequest::Authenticate { challenge, domain } => {
                 let payload = json!({
                     "did": unlocked.card.did.as_str(),
@@ -355,7 +365,7 @@ mod tests {
         assert!(wallet.unlock("password", 0, None).await.is_ok());
 
         // test resolve did request
-        let request = DidRequest::ResolveDid;
+        let request = DidRequest::ResolveDid { didbuff: None };
         let response = wallet.handle(request).await.unwrap();
         println!(
             "ResolveDid respone \n {:?}",
@@ -436,7 +446,7 @@ mod tests {
         let card = wallet.card().unwrap();
         println!("Did Card document \n{:#?}", &card.document);
         // test sign claims request
-        let request = DidRequest::ResolveDid {};
+        let request = DidRequest::ResolveDid { didbuff: None };
         let response = wallet.handle(request).await.unwrap();
         println!("SignClaims respone \n{:?}", &response);
     }

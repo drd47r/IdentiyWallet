@@ -298,10 +298,13 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                             .unlock(&cli.password.unwrap().split_off(0), index, Some(opt))
                             .await
                             .unwrap();
-                        let request = DidRequest::ResolveDid {};
+                        let request = DidRequest::ResolveDid {
+                            didbuff: did_buf.clone(),
+                        };
                         let response: DidResponse = wallet.handle(request).await.unwrap();
                         println!(
-                            "[stub] did resolve did={did_buf:?} index={index:?} response={response:?}",
+                            "[stub] did resolve did={:#?} index={:#?} response={:#?}",
+                            &did_buf, index, response
                         );
                     }
                     _ => {
@@ -310,7 +313,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                             .unlock(&cli.password.unwrap().split_off(0), index, Some(opt))
                             .await
                             .unwrap();
-                        let request = DidRequest::ResolveDid {};
+                        let request = DidRequest::ResolveDid { didbuff: None };
                         let response: DidResponse = wallet.handle(request).await.unwrap();
                         println!(
                             "[stub] did resolve did={did_buf:?} index={index:?} response={response:?}"
