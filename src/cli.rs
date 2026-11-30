@@ -317,7 +317,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             }
             DidCmd::Authenticate { challenge, domain } => {
                 let request = Authenticate { challenge, domain };
-                let wallet = cl.clone().unlock().await.unwrap();
+                let mut wallet = cl.clone().unlock().await.unwrap();
                 let signed_claims = wallet.handle(request).await.unwrap();
                 println!("[stub] did authenticate signed={signed_claims:?}");
             }
@@ -328,7 +328,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     let request = DidRequest::SignClaims {
                         claims: serde_json::json!(json_str),
                     };
-                    let wallet = cl.clone().unlock().await.unwrap();
+                    let mut wallet = cl.clone().unlock().await.unwrap();
                     let signed_claims = wallet.handle(request).await.unwrap();
                     println!(
                         "[stub] sign claims json={json_str:?} file={file:?} signed={signed_claims:?}"
@@ -340,7 +340,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     let request = DidRequest::SignClaims {
                         claims: serde_json::json!(json_str),
                     };
-                    let wallet = cl.clone().unlock().await.unwrap();
+                    let mut wallet = cl.clone().unlock().await.unwrap();
                     let signed_claims = wallet.handle(request).await.unwrap();
                     println!(
                         "[stub] sign claims json={json_str:?} file={file_path:?} signed={signed_claims:?}"

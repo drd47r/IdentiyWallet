@@ -37,14 +37,15 @@ struct Unlocked {
     mnemonic: Mnemonic,
     #[allow(dead_code)]
     jwk: ssi::JWK,
-    #[allow(dead_code)]
-    card: Option<DidCard>,
+    // #[allow(dead_code)]
+    // card: Option<DidCard>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct Wallet<S: Store> {
     vault: KeyVault<S>,
     unlocked: Option<Unlocked>,
+    card_export: Option<DidCard>,
 }
 
 /// Which DID method to bind on unlock.
@@ -102,11 +103,15 @@ pub trait WalletTrait<S: Store>: Sized {
     ) -> Result<(), WalletError>;
     fn lock(&mut self);
     //fn card(&self) -> Result<&DidCard, WalletError>;
-    async fn card(&self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError>;
+    async fn card(&mut self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError>;
     fn mnemonic(&self) -> Result<Mnemonic, WalletError>;
     fn public_jwk(&self) -> Result<ssi::JWK, WalletError>;
-    fn update_card(&mut self, patch: DidCardUpdate) -> Result<&DidCard, WalletError>;
-    async fn handle(&self, request: DidRequest) -> Result<DidResponse, WalletError>;
+    async fn update_card(
+        &mut self,
+        patch: DidCardUpdate,
+        did_opt: Option<DIDOptions>,
+    ) -> Result<&DidCard, WalletError>;
+    async fn handle(&mut self, request: DidRequest) -> Result<DidResponse, WalletError>;
 }
 
 impl<S: Store> WalletTrait<S> for Wallet<S> {
@@ -125,6 +130,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         Ok(Wallet {
             vault,
             unlocked: None,
+            card_export: None,
         })
     }
 
@@ -134,6 +140,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         Ok(Wallet {
             vault,
             unlocked: None,
+            card_export: None,
         })
     }
 
@@ -200,7 +207,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         self.unlocked = Some(Unlocked {
             mnemonic,
             jwk,
-            card: None,
+            //card_export: None,
         });
         Ok(())
     }
@@ -209,7 +216,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         self.unlocked = None;
     }
 
-    async fn card(&self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError> {
+    async fn card(&mut self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError> {
         let opt = did_opt.unwrap_or(DIDOptions::Key);
         let public = self.unlocked.as_ref().unwrap().jwk.to_public();
         let (did, attach_jwk) = match opt {
@@ -242,6 +249,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         };
 
         let didcard = DidCard::new(did, attach_jwk).await;
+        self.card_export = Some(didcard.clone());
         //self.unlocked.as_ref().unwrap().card = Some(didcard.clone());
         Ok(didcard)
     }
@@ -267,9 +275,13 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
             .ok_or(WalletError::Locked)
     }
 
-    fn update_card(&mut self, patch: DidCardUpdate) -> Result<&DidCard, WalletError> {
-        let unlocked = self.unlocked.as_mut().ok_or(WalletError::Locked)?;
-        let card_o = unlocked.card.as_mut().ok_or(WalletError::Locked)?;
+    async fn update_card(
+        &mut self,
+        patch: DidCardUpdate,
+        did_opt: Option<DIDOptions>,
+    ) -> Result<&DidCard, WalletError> {
+        let _ = self.unlocked.as_mut().ok_or(WalletError::Locked)?;
+        let mut card_o = self.card(did_opt).await.unwrap();
         if let Some(label) = patch.label {
             card_o.label = Some(label);
         }
@@ -286,13 +298,15 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
             card_o.document.service = services;
         }
 
-        Ok(unlocked.card.as_ref().unwrap())
+        self.card_export = Some(card_o.clone());
+        Ok(self.card_export.as_ref().unwrap())
     }
 
-    async fn handle(&self, _request: DidRequest) -> Result<DidResponse, WalletError> {
+    async fn handle(&mut self, _request: DidRequest) -> Result<DidResponse, WalletError> {
         self.unlocked.as_ref().ok_or(WalletError::Locked)?;
         //todo!("ResolveDid / Authenticate / SignClaims")
-        let unlocked = self.unlocked.as_ref().unwrap();
+        //let unlocked = self.unlocked.as_ref().unwrap().clone();
+        let jwk = self.unlocked.as_ref().unwrap().jwk.clone();
         match _request {
             //DidRequest::ResolveDid => Ok(DidResponse::Document(unlocked.card.document.clone())),
             DidRequest::ResolveDid { didbuff } => {
@@ -325,7 +339,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                 });
                 let signbuff = payload
                     .to_string()
-                    .sign(&unlocked.jwk)
+                    .sign(&jwk)
                     .await
                     .map_err(|e| WalletError::Other(e.to_string()))?;
                 Ok(DidResponse::Jws(signbuff))
@@ -333,7 +347,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
             DidRequest::SignClaims { claims } => {
                 let signbuff = claims
                     .to_string()
-                    .sign(&unlocked.jwk)
+                    .sign(&jwk)
                     .await
                     .map_err(|e| WalletError::Other(e.to_string()))?;
                 Ok(DidResponse::Jws(signbuff))
@@ -469,11 +483,15 @@ mod tests {
             .did
             .clone();
         let card = wallet
-            .update_card(DidCardUpdate {
-                label: Some("alice".into()),
-                also_known_as: Some(vec!["https://example.com/alice".into()]),
-                services: None,
-            })
+            .update_card(
+                DidCardUpdate {
+                    label: Some("alice".into()),
+                    also_known_as: Some(vec!["https://example.com/alice".into()]),
+                    services: None,
+                },
+                Some(DIDOptions::Key),
+            )
+            .await
             .unwrap();
 
         assert_eq!(card.label.as_deref(), Some("alice"));
