@@ -17,36 +17,50 @@ pub struct DidCard {
 impl DidCard {
     pub async fn new(did: ssi::dids::DIDBuf, jwk: Option<ssi_jwk::JWK>) -> Self {
         let didm = did.method_name();
-        println!("DIDCard new did {:#?}, {:?}", &did, &didm);
         match didm {
             "web" => {
                 let mut doc = ssi_dids::Document::new(did.clone());
                 let key_id = ssi_dids::DIDURLBuf::new(format!("{did}#key-1").into_bytes()).unwrap();
+
+                // Only attach `publicKeyJwk` when a key is supplied; emitting
+                // `"publicKeyJwk": null` would produce an invalid document.
+                let props = match jwk {
+                    Some(jwk) => serde_json::json!({ "publicKeyJwk": jwk.to_public() }),
+                    None => serde_json::json!({}),
+                };
                 let vm = ssi_dids_core::document::DIDVerificationMethod {
-                    id: key_id,
+                    id: key_id.clone(),
                     type_: "JsonWebKey2020".to_string(),
                     controller: did.clone(),
-                    properties: serde_json::from_value(serde_json::json!({
-                        "publicKeyJwk": jwk.map(|jwk| jwk.to_public())
-                    }))
-                    .unwrap(),
+                    properties: serde_json::from_value(props).unwrap(),
                 };
                 doc.verification_method.push(vm);
 
-                return Self {
+                // Bind `#key-1` to authentication and assertionMethod so the
+                // generated document is usable for auth JWS and VC signing.
+                let reference: ssi_dids_core::document::verification_method::ValueOrReference =
+                    key_id.into();
+                doc.verification_relationships
+                    .authentication
+                    .push(reference.clone());
+                doc.verification_relationships
+                    .assertion_method
+                    .push(reference);
+
+                Self {
                     did,
                     document: doc,
                     label: None,
-                };
+                }
             }
             _ => {
                 let resolver = AnyDidMethod::default();
                 let did_doc = resolver.resolve(&did).await.unwrap().document;
-                return Self {
+                Self {
                     did,
                     document: did_doc.into_document(),
                     label: None,
-                };
+                }
             }
         }
     }
@@ -79,4 +93,33 @@ pub enum DidRequest {
 pub enum DidResponse {
     Document(ssi::dids::Document),
     Jws(ssi::claims::JwsBuf),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_web_card_document_structure() {
+        let did =
+            ssi_dids::DIDBuf::from_string("did:web:example.com:user:alice".to_string()).unwrap();
+        // `None` key: still a valid document, with no `publicKeyJwk: null`.
+        let card = DidCard::new(did, None).await;
+        let value = serde_json::to_value(&card.document).unwrap();
+
+        assert_eq!(value["id"], "did:web:example.com:user:alice");
+        let vms = value["verificationMethod"].as_array().unwrap();
+        assert_eq!(vms.len(), 1);
+        assert_eq!(vms[0]["id"], "did:web:example.com:user:alice#key-1");
+        assert_eq!(vms[0]["type"], "JsonWebKey2020");
+        assert!(vms[0].get("publicKeyJwk").is_none());
+        assert_eq!(
+            value["authentication"][0],
+            "did:web:example.com:user:alice#key-1"
+        );
+        assert_eq!(
+            value["assertionMethod"][0],
+            "did:web:example.com:user:alice#key-1"
+        );
+    }
 }

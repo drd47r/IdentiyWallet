@@ -65,9 +65,33 @@
 //!
 //! ## 6. Agent Backup / Recovery
 //! ```bash
-//! # Export mnemonic (requires unlock)
-//! wallet export --password "$AGENT_PASSWORD"
+//! # Export the BIP39 mnemonic — SECRET, for backup/recovery only
+//! wallet export mnemonic --password "$AGENT_PASSWORD"
+//!
+//! # Export the public JWK as JSON (safe to share)
+//! wallet export jwk --password "$AGENT_PASSWORD" --format json
 //! ```
+//!
+//! ## 7. Publish a did:web DID Document (offline generation)
+//!
+//! When a website does **not** yet host a DID document, generate `did.json`
+//! locally for the site owner to publish. This is creation, not resolution:
+//! no HTTP fetch is performed. Resolving an already-published `did:web`
+//! document is a separate operation (`wallet did resolve`).
+//! ```bash
+//! wallet export did \
+//!   --did-buf "did:web:example.com:user:alice" \
+//!   --index 0 \
+//!   --password "$AGENT_PASSWORD" \
+//!   --out ./did.json
+//! ```
+//! The site owner hosts the result at the DID's path location, e.g.
+//! `did:web:example.com` → `https://example.com/.well-known/did.json` and
+//! `did:web:example.com:user:alice` → `https://example.com/user/alice/did.json`.
+//! The generated document contains `id`, a `verificationMethod` with the
+//! wallet's `publicKeyJwk`, and `authentication` / `assertionMethod`
+//! relationships referencing `did:web:...#key-1`. Without `--out`, the raw
+//! JSON is printed to stdout so it can be piped into `did.json`.
 //!
 //! # Global Options
 //!
@@ -77,7 +101,7 @@
 
 use crate::keystore::StoreFile;
 use crate::wallet::DidRequest::{self, Authenticate};
-use crate::wallet::{DidResponse, Wallet, WalletError, WalletTrait};
+use crate::wallet::{DIDOptions, DidResponse, Wallet, WalletError, WalletTrait};
 use bip39::{Language, Mnemonic, WordCount};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -129,8 +153,8 @@ impl Cli {
     /// ```
     ///
     /// # Output
-    /// - `unlock succeeded` on success
-    /// - `unlock failed` on failure
+    /// - Status printed to stderr (`unlock succeeded` / `unlock failed`) so
+    ///   stdout stays clean for exported artifacts.
     pub async fn unlock(
         &mut self,
         //didopt: Option<DidMethodArg>,
@@ -145,10 +169,10 @@ impl Cli {
 
         //let didopt = didopt.map(|m| m.to_wallet_options(did)).transpose()?;
         if wallet.unlock(pass, self.index.unwrap_or(0)).await.is_ok() {
-            println!("unlock succeeded");
+            eprintln!("unlock succeeded");
             return Ok(wallet);
         } else {
-            println!("unlock failed");
+            eprintln!("unlock failed");
             return Err(WalletError::Locked);
         }
     }
@@ -196,16 +220,9 @@ pub enum Commands {
         password: Option<String>,
     },
 
-    /// Export the mnemonic from the store (backup)
-    ///
-    /// # Usage
-    /// ```bash
-    /// wallet export --password "mysecret"
-    /// ```
-    ///
-    /// # Output
-    /// - The BIP39 mnemonic phrase printed to stdout
-    Export {},
+    /// Export artifacts from the wallet
+    #[command(subcommand)]
+    Export(ExportCmd),
 
     /// Show high-level wallet / identity status
     ///
@@ -230,6 +247,35 @@ pub enum Commands {
     /// Verify signatures / JWS
     #[command(subcommand)]
     Verify(VerifyCmd),
+}
+
+/// Artifacts that can be exported from the wallet.
+#[derive(Subcommand, Debug, Clone)]
+pub enum ExportCmd {
+    /// Export the BIP39 mnemonic — SECRET, for backup/recovery only.
+    /// Prints the phrase to stdout; keep stdout private.
+    Mnemonic,
+
+    /// Export the public JWK as pretty JSON (safe to share).
+    Jwk,
+
+    /// Generate a `did:web` DID document for a website to host — PUBLIC.
+    ///
+    /// This is offline creation, not resolution: the document is built from
+    /// the wallet key and the supplied DID, with no HTTP fetch. The site owner
+    /// then publishes it as `did.json`. Resolving an already-published document
+    /// is done with `wallet did resolve` instead.
+    Did {
+        /// Full DID string, e.g. `did:web:example.com:user:alice`
+        #[arg(long)]
+        did_buf: String,
+        /// BIP44 account index override for the key bound to this document
+        #[arg(long)]
+        index: Option<u32>,
+        /// Write the JSON document to this file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 /// Supported unlock DID methods.
@@ -385,7 +431,7 @@ pub enum VerifyCmd {
 }
 
 /// Dispatch entrypoint. Replace stubs with wallet calls.
-pub async fn run(mut cli: Cli) -> Result<(), String> {
+pub async fn run(cli: Cli) -> Result<(), String> {
     let mut cl = cli.clone();
     match cli.command {
         Commands::Init { password } => {
@@ -423,11 +469,43 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 password.is_some()
             );
         }
-        Commands::Export {} => {
-            let wallet = cli.unlock().await.map_err(|e| e.to_string())?;
-            let mnemonic = wallet.mnemonic().map_err(|e| e.to_string())?;
-            println!("{mnemonic}");
-        }
+        Commands::Export(cmd) => match cmd {
+            ExportCmd::Mnemonic => {
+                let wallet = cl.unlock().await.map_err(|e| e.to_string())?;
+                let mnemonic = wallet.mnemonic().map_err(|e| e.to_string())?;
+                eprintln!("warning: exporting secret mnemonic; do not log stdout");
+                println!("{mnemonic}");
+            }
+            ExportCmd::Jwk => {
+                let wallet = cl.unlock().await.map_err(|e| e.to_string())?;
+                let jwk = wallet.public_jwk().map_err(|e| e.to_string())?;
+                let json = serde_json::to_string_pretty(&jwk).map_err(|e| e.to_string())?;
+                println!("{json}");
+            }
+            ExportCmd::Did {
+                did_buf,
+                index,
+                out,
+            } => {
+                if let Some(i) = index {
+                    cl.index = Some(i);
+                }
+                let mut wallet = cl.unlock().await.map_err(|e| e.to_string())?;
+                let card = wallet
+                    .card(Some(DIDOptions::Web(Some(did_buf.clone()))))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let json =
+                    serde_json::to_string_pretty(&card.document).map_err(|e| e.to_string())?;
+                match out {
+                    Some(path) => {
+                        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+                        eprintln!("wrote did:web document to {}", path.display());
+                    }
+                    None => println!("{json}"),
+                }
+            }
+        },
         Commands::Status => {
             println!("[stub] status store={:?}", cli.store);
         }
@@ -606,6 +684,63 @@ mod tests {
     fn test_cli_parse_status() {
         let cli = Cli::try_parse_from(["test", "status"]).unwrap();
         assert!(matches!(cli.command, Commands::Status));
+    }
+
+    // ========================================================================
+    // `export` Subcommand Parsing Tests
+    // ========================================================================
+
+    #[test]
+    fn test_cli_parse_export_mnemonic() {
+        let cli = Cli::try_parse_from(["test", "export", "mnemonic"]).unwrap();
+        assert!(matches!(cli.command, Commands::Export(ExportCmd::Mnemonic)));
+    }
+
+    #[test]
+    fn test_cli_parse_export_jwk() {
+        let cli = Cli::try_parse_from(["test", "export", "jwk"]).unwrap();
+        assert!(matches!(cli.command, Commands::Export(ExportCmd::Jwk)));
+    }
+
+    #[test]
+    fn test_cli_parse_export_did_with_index_and_out() {
+        let cli = Cli::try_parse_from([
+            "test",
+            "export",
+            "did",
+            "--did-buf",
+            "did:web:example.com:user:alice",
+            "--index",
+            "5",
+            "--out",
+            "/tmp/did.json",
+        ])
+        .unwrap();
+
+        match cli.command {
+            Commands::Export(ExportCmd::Did {
+                did_buf,
+                index,
+                out,
+            }) => {
+                assert_eq!(did_buf, "did:web:example.com:user:alice");
+                assert_eq!(index, Some(5));
+                assert_eq!(out, Some(PathBuf::from("/tmp/did.json")));
+            }
+            _ => panic!("expected Export::Did command"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parse_export_did_requires_did_buf() {
+        let result = Cli::try_parse_from(["test", "export", "did"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_cli_parse_bare_export_is_err() {
+        let result = Cli::try_parse_from(["test", "export"]);
+        assert!(result.is_err());
     }
 
     #[test]

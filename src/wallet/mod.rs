@@ -218,7 +218,12 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
 
     async fn card(&mut self, did_opt: Option<DIDOptions>) -> Result<DidCard, WalletError> {
         let opt = did_opt.unwrap_or(DIDOptions::Key);
-        let public = self.unlocked.as_ref().unwrap().jwk.to_public();
+        let public = self
+            .unlocked
+            .as_ref()
+            .ok_or(WalletError::Locked)?
+            .jwk
+            .to_public();
         let (did, attach_jwk) = match opt {
             DIDOptions::Key => {
                 let did = ssi::dids::DIDKey::generate(&public)
@@ -281,7 +286,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         did_opt: Option<DIDOptions>,
     ) -> Result<&DidCard, WalletError> {
         let _ = self.unlocked.as_mut().ok_or(WalletError::Locked)?;
-        let mut card_o = self.card(did_opt).await.unwrap();
+        let mut card_o = self.card(did_opt).await?;
         if let Some(label) = patch.label {
             card_o.label = Some(label);
         }
@@ -299,7 +304,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
         }
 
         self.card_export = Some(card_o.clone());
-        Ok(self.card_export.as_ref().unwrap())
+        self.card_export.as_ref().ok_or(WalletError::Locked)
     }
 
     async fn handle(&mut self, _request: DidRequest) -> Result<DidResponse, WalletError> {
@@ -500,6 +505,39 @@ mod tests {
         assert_eq!(
             card.document.also_known_as[0].as_str(),
             "https://example.com/alice"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_export_did_web_document_json() {
+        // Mirrors `wallet export did ...`: unlock, build the CREATE (offline)
+        // card for a did:web, then serialize the document the site would host.
+        let mut wallet = Wallet::new(StoreFile::default(None), Some("password")).unwrap();
+        let mnemonic = Mnemonic::generate_in(Language::English, WordCount::Words12).unwrap();
+        wallet
+            .init(&mnemonic.to_string(), Some("password"))
+            .unwrap();
+        wallet.unlock("password", 0).await.unwrap();
+        let card = wallet
+            .card(Some(DIDOptions::Web(Some(
+                "did:web:example.com:user:alice".to_string(),
+            ))))
+            .await
+            .unwrap();
+        let value = serde_json::to_value(&card.document).unwrap();
+
+        assert_eq!(value["id"], "did:web:example.com:user:alice");
+        let vms = value["verificationMethod"].as_array().unwrap();
+        assert_eq!(vms.len(), 1);
+        assert_eq!(vms[0]["id"], "did:web:example.com:user:alice#key-1");
+        assert!(vms[0].get("publicKeyJwk").is_some());
+        assert_eq!(
+            value["authentication"][0],
+            "did:web:example.com:user:alice#key-1"
+        );
+        assert_eq!(
+            value["assertionMethod"][0],
+            "did:web:example.com:user:alice#key-1"
         );
     }
 
