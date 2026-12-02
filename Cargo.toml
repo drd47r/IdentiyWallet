@@ -19,6 +19,7 @@ iref = "3"
 thiserror = "2"
 clap = { version = "4.6.8", features = ["derive", "env"] }
 tokio = { version = "1", features = ["macros", "rt"] }
+serde = "1.0.229"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
