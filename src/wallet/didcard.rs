@@ -1,5 +1,6 @@
 use ssi::dids::AnyDidMethod;
 use ssi::prelude::*;
+use ssi_dids::DIDEthr;
 
 /// DID identity card shown to the agent.
 ///
@@ -50,6 +51,14 @@ impl DidCard {
                 Self {
                     did,
                     document: doc,
+                    label: None,
+                }
+            }
+            "ethr" => {
+                let did_doc = DIDEthr.resolve(&did).await.unwrap().document;
+                Self {
+                    did,
+                    document: did_doc.into_document(),
                     label: None,
                 }
             }
@@ -121,5 +130,17 @@ mod tests {
             value["assertionMethod"][0],
             "did:web:example.com:user:alice#key-1"
         );
+    }
+
+    #[tokio::test]
+    async fn test_ethr_card_document_structure() {
+        let did = ssi_dids::DIDBuf::from_string(
+            "did:ethr:0x9125A9f5edf3C373396Be743b41F14B7F0e29aa5".to_string(),
+        )
+        .unwrap();
+        // `None` key: still a valid document, with no `publicKeyJwk: null`.
+        let card = DidCard::new(did, None).await;
+        let value = serde_json::to_value(&card.document).unwrap();
+        print!("{:#?}", value);
     }
 }

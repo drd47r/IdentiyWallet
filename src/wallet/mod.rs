@@ -173,42 +173,7 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
             .map_err(|_| WalletError::Ssi)?;
         let jwk = ssi::JWK::from(ssi::jwk::Params::EC(ssi::jwk::ECParams::from(&secret)));
 
-        // let opt = opt.unwrap_or(DIDOptions::Key);
-        // let public = jwk.to_public();
-        // let (did, attach_jwk) = match opt {
-        //     DIDOptions::Key => {
-        //         let did = ssi::dids::DIDKey::generate(&public)
-        //             .map_err(|e| WalletError::Other(format!("did:key generate: {e}")))?;
-        //         (did, None)
-        //     }
-        //     DIDOptions::Jwk => (ssi::dids::DIDJWK::generate(&public), None),
-        //     DIDOptions::Web(did_string) => {
-        //         let did_string = did_string.ok_or_else(|| {
-        //             WalletError::Other(
-        //                 "did:web requires a DID string (e.g. did:web:example.com)".into(),
-        //             )
-        //         })?;
-        //         if !did_string.starts_with("did:web:") {
-        //             return Err(WalletError::Other(format!(
-        //                 "expected did:web:..., got {did_string}"
-        //             )));
-        //         }
-        //         let did = ssi_dids::DIDBuf::from_string(did_string)
-        //             .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
-        //         (did, Some(public))
-        //     }
-        //     DIDOptions::Eth(_) => {
-        //         return Err(WalletError::Other(
-        //             "did:ethr is not supported yet; use did:key or did:web".into(),
-        //         ));
-        //     }
-        // };
-        //let card = DidCard::new(did, attach_jwk).await;
-        self.unlocked = Some(Unlocked {
-            mnemonic,
-            jwk,
-            //card_export: None,
-        });
+        self.unlocked = Some(Unlocked { mnemonic, jwk });
         Ok(())
     }
 
@@ -246,10 +211,23 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                     .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
                 (did, Some(public))
             }
-            DIDOptions::Eth(_) => {
-                return Err(WalletError::Other(
-                    "did:ethr is not supported yet; use did:key or did:web".into(),
-                ));
+            DIDOptions::Eth(did_string) => {
+                let did_string = did_string.ok_or_else(|| {
+                    WalletError::Other(
+                        "did:web requires a DID string (e.g. did:web:example.com)".into(),
+                    )
+                })?;
+                if !did_string.starts_with("did:ethr:") {
+                    return Err(WalletError::Other(format!(
+                        "expected did:web:..., got {did_string}"
+                    )));
+                }
+                let did = ssi_dids::DIDBuf::from_string(did_string)
+                    .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
+                (did, Some(public))
+                // return Err(WalletError::Other(
+                //     "did:ethr is not supported yet; use did:key or did:web".into(),
+                // ));
             }
         };
 
@@ -318,9 +296,6 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                 let mut typer = didbuff.as_deref().unwrap_or("did:key");
                 typer = &typer[..7];
                 match typer {
-                    // "did:key" => Ok(DidResponse::Document(
-                    //     unlocked.card.as_ref().unwrap().document.clone(),
-                    // )),
                     "did:key" => {
                         let card = self.card(Some(DIDOptions::Key)).await.unwrap();
                         Ok(DidResponse::Document(card.document))
@@ -328,6 +303,13 @@ impl<S: Store> WalletTrait<S> for Wallet<S> {
                     "did:web" => {
                         let did = ssi_dids::DIDBuf::from_string(didbuff.unwrap())
                             .map_err(|e| WalletError::Other(format!("invalid did:web: {e:?}")))?;
+                        let resolver = AnyDidMethod::default();
+                        let doc = resolver.resolve(&did).await.unwrap().document;
+                        Ok(DidResponse::Document(doc.into_document()))
+                    }
+                    "did:ethr" => {
+                        let did = ssi_dids::DIDBuf::from_string(didbuff.unwrap())
+                            .map_err(|e| WalletError::Other(format!("invalid did:ethr: {e:?}")))?;
                         let resolver = AnyDidMethod::default();
                         let doc = resolver.resolve(&did).await.unwrap().document;
                         Ok(DidResponse::Document(doc.into_document()))
