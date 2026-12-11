@@ -13,3 +13,10 @@ async fn main() {
         std::process::exit(1);
     }
 }
+
+// use ssi_dids::DIDBuf;
+// fn main() {
+//     let did = DIDBuf::from_string(String::from("did:eee1:1")).unwrap();
+//     let method = did.method_name();
+//     print!("method {:#?} did {:#?}\n", method, did)
+// }

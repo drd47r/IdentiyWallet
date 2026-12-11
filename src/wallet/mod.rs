@@ -10,6 +10,25 @@ use std::str::FromStr;
 pub mod didcard;
 pub use didcard::*;
 
+// struct did_state {
+//     only_type: bool,
+//     did: DIDBuf,
+// }
+//
+// fn new_didbuf(did_str: &str) -> did_state {
+//     let default_did = DIDBuf::from_string("did:key:unset".to_string()).unwrap();
+//     let did = DIDBuf::from_string(String::from(did_str)).unwrap_or(default_did);
+//     match did.method_name() {
+//         "web" | "ethr" | "jwk" | "key" => {}
+//         _ => {}
+//     }
+//     did_state {
+//         only_type: true,
+//         did: did,
+//     }
+//     //print!("method {:#?} did {:#?}\n", method, did)
+// }
+
 #[derive(Debug, thiserror::Error)]
 pub enum WalletError {
     #[error("wallet is locked")]
