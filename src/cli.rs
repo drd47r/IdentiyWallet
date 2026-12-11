@@ -345,12 +345,13 @@ pub async fn run(cli: Cli) -> Result<(), String> {
     }
 
     let mut cc = cli.clone();
-    let mut wallet = cc.unlock().await.map_err(|e| e.to_string())?;
+    // Unlock lazily: `init`/`import` must run on a store that does not exist
+    // yet, and `verify jws --jwk` needs no wallet at all.
     match cli.command {
-        Commands::Init { .. } => {
+        Commands::Init { password } => {
             //todo!("init: bip39 Mnemonic::generate_in + Wallet::new(...) + Wallet::init(...)")
-            let path = cli.store.as_ref().map(|p| p.to_str()).flatten();
-            let pass = cli.password.as_deref();
+            let path = cli.store.as_deref().and_then(|p| p.to_str());
+            let pass = password.as_deref().or(cli.password.as_deref());
             let mut wallet =
                 Wallet::new(StoreFile::default(path), pass).map_err(|e| e.to_string())?;
             let mnemonic = Mnemonic::generate_in(Language::English, WordCount::Words12)
@@ -388,17 +389,13 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             todo!("status: store path, --index, derived did:key, supported methods")
         }
         Commands::Key(KeyCmd::Jwk) => {
-            //todo!("key jwk: cli.unlock()?.public_jwk() -> raw JWK JSON on stdout")
-            // let mut cli = cli.clone();
-            // let wallet = cli.unlock().await.map_err(|e| e.to_string())?;
+            let wallet = cc.unlock().await.map_err(|e| e.to_string())?;
             let jwk = wallet.public_jwk().map_err(|e| e.to_string())?;
             let json = serde_json::to_string_pretty(&jwk).map_err(|e| e.to_string())?;
             println!("{json}");
         }
         Commands::Key(KeyCmd::Mnemonic) => {
-            //todo!("key mnemonic: cli.unlock()?.mnemonic() -> SECRET on stdout, warn on stderr")
-            // let mut cli = cli.clone();
-            // let wallet = cli.unlock().await.map_err(|e| e.to_string())?;
+            let wallet = cc.unlock().await.map_err(|e| e.to_string())?;
             let mnemonic = wallet.mnemonic().map_err(|e| e.to_string())?;
             // eprintln!("warning: exporting secret mnemonic; do not log stdout");
             println!("{mnemonic}");
@@ -407,7 +404,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             // todo!(
             //     "did create: cli.unlock()? + card(Some(DIDOptions::Web(Some(--did)))) -> serialize card.document to --out/stdout; NO network fetch"
             // )
-            //let mut wallet = cc.unlock().await.map_err(|e| e.to_string())?;
+            let mut wallet = cc.unlock().await.map_err(|e| e.to_string())?;
             let did = DIDBuf::from_string(did).unwrap();
             let method = did.method_name();
             match method {
@@ -449,15 +446,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             //     "did resolve: cli.unlock()? + handle(DidRequest::ResolveDid with didbuff: --did) -> document JSON"
             // )
             let index = cli.index.unwrap_or(0);
-            let pass = cli
-                .password
-                .as_deref()
-                .ok_or_else(|| "password is required".to_string())?;
-
-            wallet
-                .unlock(pass, index)
-                .await
-                .map_err(|e| e.to_string())?;
+            let mut wallet = cc.unlock().await.map_err(|e| e.to_string())?;
 
             let request = DidRequest::ResolveDid {
                 didbuff: Some(did.clone().unwrap()),
@@ -471,18 +460,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             //     "sign claims: --json/--file -> serde_json::Value + handle(DidRequest::SignClaims) -> raw JWS"
             // )
 
+            let mut wallet = cc.unlock().await.map_err(|e| e.to_string())?;
             if let Some(json_str) = json {
                 let request = DidRequest::SignClaims {
                     claims: serde_json::json!(json_str),
                 };
-                let pass = cli
-                    .password
-                    .as_deref()
-                    .ok_or_else(|| "password is required".to_string())?;
-                wallet
-                    .unlock(pass, cli.index.unwrap_or(0))
-                    .await
-                    .map_err(|e| e.to_string())?;
                 let signed_claims = wallet.handle(request).await.map_err(|e| e.to_string())?;
                 let DidResponse::Jws(jws_buf) = signed_claims else {
                     return Err("sign claims: expected a JWS response".to_string());
@@ -495,14 +477,6 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                 let request = DidRequest::SignClaims {
                     claims: serde_json::json!(json_str),
                 };
-                let pass = cli
-                    .password
-                    .as_deref()
-                    .ok_or_else(|| "password is required".to_string())?;
-                wallet
-                    .unlock(pass, cli.index.unwrap_or(0))
-                    .await
-                    .map_err(|e| e.to_string())?;
                 let signed_claims = wallet.handle(request).await.map_err(|e| e.to_string())?;
                 let DidResponse::Jws(jws_buf) = signed_claims else {
                     return Err("sign claims: expected a JWS response".to_string());
@@ -511,19 +485,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Commands::Sign(SignCmd::Challenge { challenge, domain }) => {
-            // todo!(
-            //     "sign challenge: handle(DidRequest::Authenticate with challenge, domain) -> raw JWS"
-            // )
-            let pass = cli
-                .password
-                .as_deref()
-                .ok_or_else(|| "password is required".to_string())?;
-
-            wallet
-                .unlock(pass, cli.index.unwrap_or(0))
-                .await
-                .map_err(|e| e.to_string())?;
-
+            let mut wallet = cc.unlock().await.map_err(|e| e.to_string())?;
             let request = Authenticate { challenge, domain };
             let signed_claims = wallet.handle(request).await.map_err(|e| e.to_string())?;
             let DidResponse::Jws(jws_buf) = signed_claims else {
@@ -887,6 +849,17 @@ mod tests {
         let (_, jwk) = sign_and_jwk(0).await;
         let cli = Cli::try_parse_from(["test", "verify", "jws", "--jwk", &jwk]).unwrap();
         assert!(verify_jws_cmd(&cli).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_run_init_does_not_unlock_existing_store() {
+        // `init` must bootstrap a fresh store; unlocking first would always
+        // fail with WalletError::Locked.
+        let path = unique_store();
+        let cli =
+            Cli::try_parse_from(["test", "init", "--password", "1", "--store", &path]).unwrap();
+        assert!(run(cli).await.is_ok());
+        assert!(std::path::Path::new(&path).exists());
     }
 
     #[tokio::test]
